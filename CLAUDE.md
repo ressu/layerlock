@@ -40,29 +40,22 @@ subject says what users get, not how it's built. A subject that starts with "rem
 
 ## Architecture
 
-**`src/moonraker.rs`** (library) — HTTP client for the Moonraker API. `Client::new(base_url, timeout)`;
-`get_state()` queries `GET /printer/objects/query?print_stats` and returns a `State` enum. Errors are returned
-only for network/HTTP/decode failures — an unknown state comes back as `State::Other(String)`, not an error.
-All exit-code policy lives in `main.rs`, not here.
+**`src/config.rs`** (library) — config discovery (`$XDG_CONFIG_HOME/layerlock/config.toml`, `/etc/layerlock.toml`, `/etc/layerlock/config.toml`, `$XDG_CONFIG_DIRS/layerlock/config.toml`), strict hand-written TOML parser (no extra dependencies), `api_key_file` loading, `parse_duration`, and `[printers.<id>]` instance definitions.
 
-**`src/main.rs`** (binary) — parses flags by hand (`--url`, `--timeout`, `--fail-open`, `--verbose`/`-v`,
-`--help`, `--version`), calls `get_state()`, maps the result to an exit code. Flag parsing stays compatible
-with the Go version it replaced: `-flag` equals `--flag`, `--flag=value` works, and `--timeout` takes Go
-duration strings (`1m30s`). The mapping: `standby`/`complete` → 0, `printing` → 1, `paused` → 2, everything
-else including errors and usage errors → 255 (or 0 with `--fail-open`). The check writes only to stderr;
-stdout stays clean. Only `--help` and `--version` print to stdout.
+**`src/moonraker.rs`** (library) — HTTP client for the Moonraker API. `Client::new(base_url, timeout)` (no proxy, no redirects) with optional `.with_api_key(key)` (`X-Api-Key` header); `get_state()` queries `GET /printer/objects/query?print_stats` and returns a `State` enum. Errors are returned only for network/HTTP/decode failures (`Error::Unauthorized(401|403)` for access denied) — an unknown state comes back as `State::Other(String)`, not an error. All exit-code policy lives in `main.rs`, not here.
+
+**`src/main.rs`** (binary) — parses flags by hand (`--url`, `--api-key`, `--instance`, `--timeout`, `--fail-open`, `--verbose`/`-v`, `--help`/`-h`, `--version`), loads config, resolves targets (`CLI > config > MOONRAKER_URL/MOONRAKER_API_KEY > defaults`; multi-instance runs without `--instance` reject `--url` and `--api-key`), calls `get_state()`, and maps/aggregates results to an exit code. Flag parsing stays compatible with the Go version it replaced: `-flag` equals `--flag`, `--flag=value` works (including `=true`/`=false` on booleans), and `--timeout` takes Go duration strings (`1m30s`). The mapping: `standby`/`complete` → 0, `printing` → 1, `paused` → 2, everything else including errors and usage/config errors → 255 (or 0 with `--fail-open` for runtime/state errors; usage/config errors always exit 255). Multi-instance checks aggregate by `printing (1) > paused (2) > error (255/0) > idle (0)`. The check writes only to stderr; stdout stays clean. Only `--help` and `--version` print to stdout.
 
 Keep dependencies few: the release binary is ~700 KB and a check takes about a millisecond.
 
 ## Tests
 
-`tests/common/mod.rs` is a fake Moonraker on `std::net::TcpListener` (no test dependencies). `tests/moonraker.rs`
-tests the client; `tests/cli.rs` runs the built binary (`CARGO_BIN_EXE_layerlock`) and checks exit codes and
-stderr — the right level to test `exit()` behaviour. Flag and duration parsing have unit tests in `src/main.rs`.
+`tests/common/mod.rs` is a fake Moonraker on `std::net::TcpListener` (no test dependencies). `tests/moonraker.rs` tests the client; `tests/cli.rs` runs the built binary (`CARGO_BIN_EXE_layerlock`) against isolated temp `XDG_CONFIG_HOME` dirs and checks exit codes and stderr — the right level to test `exit()` behaviour. Config parsing has unit tests in `src/config.rs`, and flag/target resolution has unit tests in `src/main.rs`.
 
 ## Design Docs
 
 - `docs/design/overview.md` — architecture decisions, exit code mapping, systemd `ExecCondition=` semantics
 - `docs/design/2026-04-18-exit-codes-and-fail-open.md` — current exit codes and `--fail-open`
 - `docs/design/2026-10-30-rust-port.md` — why layerlock moved from Go to Rust, with benchmarks
+- `docs/design/2026-11-28-config-and-api-keys.md` — config discovery, `X-Api-Key` auth, and `[printers.<id>]` multi-instance support
 - `docs/design/extended-modes.md` — planned future modes (wait, require-printing, systemd notify) and open design questions

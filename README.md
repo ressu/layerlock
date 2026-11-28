@@ -22,6 +22,7 @@ Two common jobs cause exactly that kind of load:
 | paused                                   | 2         | unit skipped                    |
 | standby or complete                      | 0         | unit runs                       |
 | error, or a state layerlock doesn't know | 255       | unit fails                      |
+| Moonraker denies access (401/403)        | 255       | unit fails                      |
 | Moonraker can't be reached               | 255       | unit fails                      |
 
 A unit fails on errors so that you notice a wrong URL or a stopped Moonraker. If your printer is sometimes off on purpose, use `--fail-open`: errors and unknown states then exit 0, and the unit runs.
@@ -115,18 +116,90 @@ layerlock --fail-open || exit 1
 run-my-task.sh
 ```
 
+## Configuration
+
+For a local Moonraker without authentication, `layerlock` works with no config file. When Moonraker needs an API key, runs on another port, or runs multiple instances, add a config file. `layerlock` checks these locations in order and uses the first file it finds:
+
+1. `$XDG_CONFIG_HOME/layerlock/config.toml` (or `~/.config/layerlock/config.toml` when `XDG_CONFIG_HOME` is unset or empty)
+2. `/etc/layerlock.toml`
+3. `/etc/layerlock/config.toml`
+4. `<dir>/layerlock/config.toml` for each `<dir>` in `$XDG_CONFIG_DIRS` (or `/etc/xdg/layerlock/config.toml` when `XDG_CONFIG_DIRS` is unset or empty)
+
+If a file exists at one of these paths, `layerlock` stops searching there. If it can't read or parse that file, `layerlock` exits 255 even with `--fail-open`.
+
+### API key authentication
+
+For a single Moonraker instance, put one line in `/etc/layerlock.toml`:
+
+```toml
+# chmod 600 or 640
+api_key = "<your-moonraker-api-key>"
+```
+
+Replace `<your-moonraker-api-key>` with the API key from Moonraker.
+
+You can also set the URL, key file, timeout, and fail-open default in the same file:
+
+```toml
+url = "http://localhost:7125"
+api_key = "<your-moonraker-api-key>"
+# api_key_file = "/run/secrets/moonraker-api-key"
+timeout = "5s"
+fail_open = false
+```
+
+Set `api_key` or `api_key_file`, not both. Relative `api_key_file` paths resolve from the folder that holds the config file.
+
+`layerlock` sends the key in the `X-Api-Key` HTTP header. When Moonraker answers with HTTP 401 or 403, `layerlock` exits 255 (or 0 with `--fail-open`). It logs whether no key was set or which source was rejected, and never prints the key.
+
+### Multiple instances (KIAUH)
+
+Use `[printers.<name>]` sections to check multiple Moonraker instances on one host:
+
+```toml
+timeout = "5s"
+
+[printers.voron]
+url = "http://localhost:7125"
+api_key = "<key-for-voron>"
+
+[printers.ender]
+url = "http://localhost:7126"
+api_key_file = "/etc/layerlock/ender.key"
+```
+
+Replace `<name>` with a short name for each printer, and replace the key placeholders with each instance's key.
+
+When you run `layerlock` with no `--instance` flag, it checks every configured instance. A printing instance (exit 1) takes priority over a paused one (exit 2). Both take priority over errors (exit 255, or 0 with `--fail-open`).
+
+With multiple configured instances, passing `--url` or `--api-key` without `--instance` exits with exit code 255. `MOONRAKER_URL` and `MOONRAKER_API_KEY` don't apply across multi-instance runs.
+
+To check one printer while others are busy, pass `--instance <name>`:
+
+```sh
+layerlock --instance voron
+```
+
+You can combine `--instance <name>` with `--url` or `--api-key` to override only that setting for that printer.
+
+Top-level `url`, `api_key`, and `api_key_file` define the `default` instance when you want a default alongside named `[printers.<name>]` sections.
+
 ## Flags and environment variables
 
-| Flag               | Environment variable | Default                 | Description                                        |
-| ------------------ | -------------------- | ----------------------- | -------------------------------------------------- |
-| `--url`            | `MOONRAKER_URL`      | `http://localhost:7125` | Moonraker's address                                |
-| `--timeout`        | none                 | `5s`                    | How long to wait for Moonraker                     |
-| `--fail-open`      | none                 | off                     | Exit 0 instead of 255 on errors and unknown states |
-| `--verbose` / `-v` | none                 | off                     | Write the printer state to stderr                  |
-| `--help` / `-h`    | none                 |                         | Show the flags                                     |
-| `--version`        | none                 |                         | Show the version                                   |
+| Flag               | Environment variable | Default                            | Description                                                            |
+| ------------------ | -------------------- | ---------------------------------- | ---------------------------------------------------------------------- |
+| `--url`            | `MOONRAKER_URL`      | config, or `http://localhost:7125` | Moonraker's address                                                    |
+| `--api-key`        | `MOONRAKER_API_KEY`  | config, or none                    | Moonraker API key, sent as `X-Api-Key`                                 |
+| `--instance`       | none                 | all configured instances           | Check one configured instance (including `default`)                    |
+| `--timeout`        | none                 | config, or `5s`                    | How long to wait for Moonraker                                         |
+| `--fail-open`      | none                 | config, or off                     | Exit 0 instead of 255 on errors and unknown states (`=false` disables) |
+| `--verbose` / `-v` | none                 | off                                | Write the printer state to stderr                                      |
+| `--help` / `-h`    | none                 |                                    | Show the flags                                                         |
+| `--version`        | none                 |                                    | Show the version                                                       |
 
-`--timeout` takes a duration such as `500ms`, `5s`, or `1m30s`. You can also write a flag with one dash (`-url`) or give its value after `=` (`--url=http://printer.local:7125`). An unknown flag or a wrong value is an error, and `layerlock` exits 255.
+CLI flags override the config file, which overrides environment variables (`MOONRAKER_URL` and `MOONRAKER_API_KEY`) and built-in defaults. For unattended units and scripts, keep keys in the config file or `MOONRAKER_API_KEY` instead of `--api-key`. Other users on the machine can read `--api-key` from process lists.
+
+`--timeout` takes a duration such as `500ms`, `5s`, or `1m30s`. If you pass an unknown flag or a wrong value, `layerlock` exits with exit code 255.
 
 ## Ansible usage
 
