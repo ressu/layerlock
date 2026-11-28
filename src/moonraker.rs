@@ -51,7 +51,9 @@ impl fmt::Display for State {
 pub enum Error {
     /// Connection failed or timed out.
     Unreachable(ureq::Error),
-    /// Moonraker answered with a status other than 200.
+    /// Moonraker rejected the request due to missing or invalid credentials (401/403).
+    Unauthorized(u16),
+    /// Moonraker answered with an unexpected non-200 status.
     Status(u16),
     /// The response wasn't the JSON we expect.
     Decode(ureq::Error),
@@ -61,6 +63,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Unreachable(e) => write!(f, "moonraker unreachable: {e}"),
+            Error::Unauthorized(code) => write!(f, "moonraker denied access (HTTP {code})"),
             Error::Status(code) => write!(f, "moonraker returned HTTP {code}"),
             Error::Decode(e) => write!(f, "decode response: {e}"),
         }
@@ -92,6 +95,7 @@ struct PrintStats {
 /// Queries a Moonraker instance.
 pub struct Client {
     base_url: String,
+    api_key: Option<String>,
     agent: ureq::Agent,
 }
 
@@ -101,20 +105,34 @@ impl Client {
     pub fn new(base_url: &str, timeout: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
-            // Moonraker is on the local network: never send the request to an HTTP proxy.
+            // Moonraker is on the local network: never send the request to an HTTP proxy,
+            // and never follow redirects that could forward X-Api-Key elsewhere.
             .proxy(None)
+            .max_redirects(0)
             .build()
             .into();
         Client {
             base_url: base_url.trim_end_matches('/').to_string(),
+            api_key: None,
             agent,
         }
+    }
+
+    /// Sends `X-Api-Key` on requests made by this client.
+    pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
     }
 
     /// Queries Moonraker and returns the current print state.
     pub fn get_state(&self) -> Result<State, Error> {
         let url = format!("{}/printer/objects/query?print_stats", self.base_url);
-        let mut resp = self.agent.get(&url).call().map_err(|e| match e {
+        let mut req = self.agent.get(&url);
+        if let Some(key) = &self.api_key {
+            req = req.header("X-Api-Key", key);
+        }
+        let mut resp = req.call().map_err(|e| match e {
+            ureq::Error::StatusCode(code @ (401 | 403)) => Error::Unauthorized(code),
             ureq::Error::StatusCode(code) => Error::Status(code),
             e => Error::Unreachable(e),
         })?;

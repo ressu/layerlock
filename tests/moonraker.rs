@@ -30,6 +30,80 @@ fn all_states() {
 }
 
 #[test]
+fn api_key_accepted_and_rejected() {
+    let url = common::moonraker_with_api_key("printing", "secret-123");
+
+    let got = client(&url).with_api_key("secret-123").get_state().unwrap();
+    assert_eq!(got, State::Printing);
+
+    let err = client(&url).get_state().unwrap_err();
+    assert!(matches!(err, Error::Unauthorized(401)), "{err:?}");
+    assert_eq!(err.to_string(), "moonraker denied access (HTTP 401)");
+
+    let err = client(&url)
+        .with_api_key("wrong-key")
+        .get_state()
+        .unwrap_err();
+    assert!(matches!(err, Error::Unauthorized(401)), "{err:?}");
+}
+
+#[test]
+fn forbidden_status_is_unauthorized() {
+    let url = common::serve(403, "forbidden".to_string());
+    let err = client(&url).get_state().unwrap_err();
+    assert!(matches!(err, Error::Unauthorized(403)), "{err:?}");
+    assert_eq!(err.to_string(), "moonraker denied access (HTTP 403)");
+}
+
+#[test]
+fn redirects_are_not_followed() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    let target_hit = Arc::new(AtomicBool::new(false));
+    let target_hit_srv = Arc::clone(&target_hit);
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_url = format!("http://{}", target.local_addr().unwrap());
+    thread::spawn(move || {
+        for mut stream in target.incoming().flatten() {
+            target_hit_srv.store(true, Ordering::SeqCst);
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+
+    let redir = TcpListener::bind("127.0.0.1:0").unwrap();
+    let redir_url = format!("http://{}", redir.local_addr().unwrap());
+    thread::spawn(move || {
+        for mut stream in redir.incoming().flatten() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target_url}/printer/objects/query?print_stats\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let err = client(&redir_url)
+        .with_api_key("secret")
+        .get_state()
+        .unwrap_err();
+    assert!(!target_hit.load(Ordering::SeqCst), "redirect was followed");
+    assert!(
+        matches!(
+            err,
+            Error::Unreachable(_) | Error::Status(302) | Error::Decode(_)
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
 fn trailing_slash_in_url() {
     let url = common::moonraker("printing");
     assert_eq!(
