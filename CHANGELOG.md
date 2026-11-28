@@ -4,6 +4,26 @@ What changes in each release of layerlock. Read it before you update, so you kno
 
 The release page on GitHub shows the same notes.
 
+## 1.2.0 (2026-11-28)
+
+### New
+
+- Config files: put settings in `/etc/layerlock.toml` or `~/.config/layerlock/config.toml` so `layerlock`
+  works in systemd units and scripts with no extra flags. `layerlock` also checks `/etc/layerlock/config.toml`
+  and `$XDG_CONFIG_DIRS`, and uses the first file it finds.
+- Moonraker API keys: set `api_key` or `api_key_file` in the config file, pass `--api-key`, or set
+  `MOONRAKER_API_KEY`. When Moonraker denies access (HTTP 401 or 403), `layerlock` exits 255. It logs
+  whether no key was set or which source was rejected, and never prints the key.
+- Multiple printer instances: configure `[printers.<name>]` sections in the config file for multi-instance
+  setups such as KIAUH. With no `--instance` flag, `layerlock` checks every configured instance. Pass
+  `--instance <name>` to check one printer while others are busy.
+- `--fail-open=false` overrides `fail_open = true` from a config file.
+
+### Changed
+
+- `layerlock` no longer follows HTTP redirects, so API keys can't be forwarded to another host.
+
+
 ## 1.1.0 (2026-10-30)
 
 ### Before you update
